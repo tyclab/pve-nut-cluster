@@ -32,6 +32,7 @@ STATE_WRITE=${PVE_NUT_STATE_WRITER:-/usr/local/sbin/pve-nut-state.py}
 UPS_SYS=""
 RESTORE_HEALTH_CHECKS=""
 RESTORE_METRIC_CHECKS=""
+PARKED_VMIDS=""
 if [[ -r "$CONF" ]]; then
   # shellcheck disable=SC1090
   . "$CONF"
@@ -40,6 +41,12 @@ export PVE_NUT_HEALTH_CHECKS="$RESTORE_HEALTH_CHECKS"
 export PVE_NUT_METRIC_CHECKS="$RESTORE_METRIC_CHECKS"
 
 log() { logger -t "$TAG" -- "$*"; echo "$*"; }
+
+# Configuration wins over a record from an earlier outage. Consume the record
+# without starting a deliberately parked guest, including an old HA adoption.
+declared_parked() {
+  [[ " $PARKED_VMIDS " == *" ${1#*:} "* ]]
+}
 
 pending=0
 for f in "$PARKED" "$SHED"; do
@@ -161,6 +168,7 @@ if [[ -s "$PARKED" ]]; then
   remaining=()
   while IFS= read -r sid; do
     [[ -n "$sid" ]] || continue
+    if declared_parked "$sid"; then log "$sid is declared parked; discarded stale restore record"; continue; fi
     adopt "$sid" || remaining+=("$sid")
   done < "$PARKED"
   # A final wave publishes ownership before waiting for our lock. It may proceed
@@ -180,6 +188,7 @@ if [[ -s "$SHED" ]]; then
   remaining=()
   while read -r sid kind; do
     [[ -n "$sid" ]] || continue
+    if declared_parked "$sid"; then log "$sid is declared parked; discarded stale restore record"; continue; fi
     case "$kind" in
       ha) adopt "$sid" || remaining+=("$sid $kind") ;;
       *) start_guest "$sid" || remaining+=("$sid $kind") ;;
