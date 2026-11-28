@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file. The format is b
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-11-28
+
+### Fixed
+
+- Keep guests listed in `PARKED_VMIDS` stopped during UPS recovery, discarding their
+  stale HA and plain-guest restore records. An empty or omitted list preserves ordinary recovery.
+
 ## [1.1.1] - 2026-10-08
 
 ### Fixed
@@ -36,3 +43,5 @@ All notable changes to this project are documented in this file. The format is b
 [1.1.0]: https://github.com/tyclab/pve-nut-cluster/releases/tag/v1.1.0
 
 [1.1.1]: https://github.com/tyclab/pve-nut-cluster/releases/tag/v1.1.1
+
+[1.1.2]: https://github.com/tyclab/pve-nut-cluster/releases/tag/v1.1.2
