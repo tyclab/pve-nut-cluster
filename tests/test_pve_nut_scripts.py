@@ -399,6 +399,28 @@ class RestoreTest(unittest.TestCase):
         names = sorted(p.name for p in fx.state.iterdir() if p.name.startswith("restored"))
         self.assertTrue(names[0].startswith("restored-") and names[1].startswith("restored-shed-"), names)
 
+    def test_declared_parked_guests_are_not_restarted_from_either_old_restore_file(self):
+        self.fx = fx = Fixture()
+        with fx.conf.open('a') as stream:
+            stream.write('PARKED_VMIDS="212 218"\n')
+        fx.state.mkdir()
+        (fx.state / "parked").write_text("vm:212\nvm:213\n")
+        (fx.state / "shed").write_text("vm:218 plain\nct:204 plain\n")
+        fx.guest("vm", 212, "stopped", ha="ignored")
+        fx.guest("vm", 218, "stopped")
+        fx.guest("vm", 213, "stopped", ha="ignored")
+        fx.guest("ct", 204, "stopped")
+        fx.run(RESTORE)
+        self.assertEqual(fx.status("vm", 212), "stopped")
+        self.assertEqual(fx.ha("vm:212"), "ignored")
+        self.assertEqual(fx.status("vm", 218), "stopped")
+        self.assertEqual(fx.status("vm", 213), "running")
+        self.assertEqual(fx.status("ct", 204), "running")
+        self.assertNotIn("guest-ready preflight vm:212", fx.calls())
+        self.assertNotIn("guest-ready preflight vm:218", fx.calls())
+        self.assertFalse((fx.state / "parked").exists())
+        self.assertFalse((fx.state / "shed").exists())
+
     def test_closed_gate_keeps_the_files(self):
         self.fx = fx = Fixture()
         fx.state.mkdir()
