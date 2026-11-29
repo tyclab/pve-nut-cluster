@@ -3,6 +3,10 @@
   "extends": [
     "config:best-practices"
   ],
+  "assignees": [
+    "Tycorc"
+  ],
+  "assignAutomerge": false,
   "labels": [
     "dependencies"
   ],
