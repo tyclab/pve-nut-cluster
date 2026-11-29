@@ -64,6 +64,16 @@
       "enabled": false
     },
     {
+      "description": "A validator major merges itself too (operator 2026-11-29, automerge as much as possible): its PR runs the new validator on this renovate.json, and main's ruleset holds the merge until renovate-config passes, so a major that rejects the config fails its own PR.",
+      "matchDepNames": [
+        "renovate"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "automerge": true
+    },
+    {
       "description": "CI tests on the python the PVE 9 hosts run (Debian 13 ships 3.13); a newer line in CI would pass what the hosts cannot run.",
       "matchDepNames": [
         "python"
