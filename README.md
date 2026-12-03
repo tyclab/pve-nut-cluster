@@ -1,8 +1,7 @@
 # pve-nut-cluster
 
 UPS shutdown and power-return restore for a Proxmox VE cluster behind one UPS, driven by
-[Network UPS Tools](https://networkupstools.org/). This covers the whole cluster, where most UPS scripts stop at one
-node:
+[Network UPS Tools](https://networkupstools.org/). Each node coordinates local guest shutdown and restoration with the NUT primary.
 
 - **HA rows survive the outage.** Before stopping anything, each node parks its HA resources as `ignored` and records
   them. A plain `qm shutdown` on an HA guest persists request state `stopped`, and nothing starts that guest again
@@ -35,22 +34,22 @@ secondary, OPNsense router VMs. It has run a real mains cut end to end.
 | AC back               | BIOS "power on after AC loss" | nodes boot                                                       |
 | boot / ONLINE + 180 s | every node; WoL from primary | primary wakes halted peers; each node re-adopts its guests        |
 
-The final-wave planning budget includes lock wait, bounded API commands, both serial edge stops,
-NAS/peer probing and command kill grace:552s primary /370s secondary with two configured edges.
-Add20s NUT pre-script time,120s host teardown (a real NFS unmount consumed90s),120s UPS output
-reserve and120s margin:932s planned on the primary. The existing600s runtime-low is332s below
-that conservative plan and is explicitly reported as insufficient. Do not raise it blindly:
-a full-charge aged battery may report only a little over1200s, leaving almost no ride time. The
+With two configured edges, the final wave budgets 552 s on the primary and 370 s on a secondary
+for lock acquisition, API calls, serial edge stops, NAS and peer checks, and command termination.
+The primary also budgets 20 s for NUT, 120 s for host teardown, 120 s for UPS output reserve and
+120 s for margin. A measured NFS unmount took 90 s. The resulting 932 s exceeds the example
+600 s low-runtime threshold by 332 s. An aged battery can report only a little over 1200 s at full
+charge, so raising the threshold can consume most of the available ride time. The
 host/UPS reserves need an attended measurement after battery replacement; neither the runtime
 estimate nor a timeout guarantees survival of an ageing battery or blocked kernel I/O.
 
 Restoration requires UPS `OL` without `OB`, `LB` or `FSD`; unknown UPS status and a final-wave
 marker from this boot prevent every wake/start. A later boot may restore. Before starting a
 recorded guest, its stores and exact custom snippets must be available. Completion means actual
-VM/container runtime plus HA `started` and all configured `RESTORE_HEALTH_CHECKS` URLs returning200
+VM/container runtime plus HA `started` and all configured `RESTORE_HEALTH_CHECKS` URLs returning 200
 without redirects. Accepted start requests stay pending until those checks pass.
 
-The retry timer runs every60s after the last pass. At most10 safe passes attempt recovery, and
+The retry timer runs every 60 s after the last pass. At most 10 safe passes attempt recovery, and
 an HA error gets at most one disabled→started recovery per outage. Failures retain their files;
 a new shutdown clears the attempt budget, while an exhausted current outage needs manual review.
 Optional `RESTORE_METRICS_FILE` exports pending/attempt/exhaustion metrics for local monitoring.
