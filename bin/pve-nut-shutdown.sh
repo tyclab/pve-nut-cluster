@@ -79,6 +79,7 @@ NODE=$(hostname)
 NUT_ROLE=client
 EDGE_VMIDS=""
 SHED_VMIDS=""
+ACPI_VMIDS=""
 SHED_HALT_NODE=0
 NAS_HOST=""
 NAS_PORTS=""
@@ -98,6 +99,7 @@ fi
 
 # qm/pct list are node-local, so each node holds back only the edge VMs it hosts.
 EDGE_VMIDS=" $EDGE_VMIDS "
+ACPI_VMIDS=" $ACPI_VMIDS "
 
 PARK_TIMEOUT=5
 PARK_BOUND=30
@@ -157,6 +159,7 @@ for r in json.load(sys.stdin):
 }
 count_words() { local n=0; for _ in $1; do n=$((n + 1)); done; echo "$n"; }
 is_edge() { [[ "$EDGE_VMIDS" == *" $1 "* ]]; }
+is_acpi() { [[ "$ACPI_VMIDS" == *" $1 "* ]]; }
 # Tier 1 touches exactly the guests shed_select recorded; the final wave takes every guest.
 in_scope() { # vm|ct id
   if ((SHED)); then [[ " $SHED_IDS " == *" $1:$2 "* ]]; else return 0; fi
@@ -298,11 +301,35 @@ shed_record() {
 # stopall at halt are the backstops. A force stop overrules a shutdown task still holding the lock.
 JOBS=()
 
+# An ACPI_VMIDS guest gets its ACPI power button, then waits out the rest of the timeout: qm shutdown always goes
+# through an enabled, running guest agent, and through the agent a Talos node cordons and drains before it stops.
+# pvesh prints a monitor error as the result and still exits 0.
+acpi_stop() { # vmid timeout
+  local start=$SECONDS out left
+  out=$(timeout --kill-after=1 "$QUERY_TIMEOUT" pvesh create "/nodes/localhost/qemu/$1/monitor" --command system_powerdown 2>> "$LOG") || return 1
+  if [[ "$out" == ERROR* ]]; then log "$out"; return 1; fi
+  left=$(($2 - (SECONDS - start)))
+  ((left > 0)) && timeout --kill-after=1 "$left" qm wait "$1" --timeout "$left" >> "$LOG" 2>&1
+}
+
 stop_vm() {
-  if ((DRY)); then echo "    qm shutdown $1 --forceStop 1 --timeout $2"; return 0; fi
-  log "stopping VM $1 (timeout $2 s)"
-  if timeout --kill-after=1 "$2" qm shutdown "$1" --forceStop 1 --timeout "$2" 2>> "$LOG"; then log "VM $1 stopped"; return 0; fi
-  log "WARN: qm shutdown $1 failed, force-stopping"
+  if ((DRY)); then
+    if is_acpi "$1"; then
+      echo "    pvesh create /nodes/localhost/qemu/$1/monitor --command system_powerdown, then qm wait $1 --timeout $2"
+    else
+      echo "    qm shutdown $1 --forceStop 1 --timeout $2"
+    fi
+    return 0
+  fi
+  if is_acpi "$1"; then
+    log "stopping VM $1 by its ACPI power button (timeout $2 s)"
+    if acpi_stop "$1" "$2"; then log "VM $1 stopped"; return 0; fi
+    log "WARN: VM $1 still runs after its ACPI power button, force-stopping"
+  else
+    log "stopping VM $1 (timeout $2 s)"
+    if timeout --kill-after=1 "$2" qm shutdown "$1" --forceStop 1 --timeout "$2" 2>> "$LOG"; then log "VM $1 stopped"; return 0; fi
+    log "WARN: qm shutdown $1 failed, force-stopping"
+  fi
   if timeout --kill-after=1 "$FORCE_TIMEOUT" qm stop "$1" --overrule-shutdown 1 2>> "$LOG"; then log "VM $1 force-stopped"; return 0; fi
   log "ERROR: qm stop $1 failed"
   return 1
