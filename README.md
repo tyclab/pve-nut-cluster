@@ -122,9 +122,12 @@ everything. Logs go to `/var/log/nut-shutdown.log` and to the journal (`-t pve-n
 - One UPS and one NUT primary. A cluster on several UPSes needs one instance per UPS, and step 4b only knows its own
   peers.
 - `EDGE_VMIDS` and `SHED_VMIDS` name VMIDs. The final wave also stops containers, but only a VM can be an edge.
-- `ACPI_VMIDS` names VMs that get the ACPI power button and a wait for the same timeout instead of `qm shutdown`,
-  which always goes through an enabled, running guest agent. Through the agent a Talos node cordons and drains
-  first, with a 60 s eviction grace per pod, and the wave's timeout ends that in the force stop.
+- `ACPI_VMIDS` names VMs that get the ACPI power button and a wait instead of `qm shutdown`, which always goes
+  through an enabled, running guest agent. Through the agent a Talos node cordons and drains first, with a 60 s
+  eviction grace per pod, and the wave's timeout ends that in the force stop. The wait is `ACPI_TIMEOUT`, by default
+  the 90 s VM timeout. The last Talos node of a cluster that has lost quorum took 100 s to its clean exit; a longer
+  `ACPI_TIMEOUT` raises step 2's bound and every total by the difference: at 120 s the primary's 552 s and 932 s
+  above become 582 s and 962 s.
 - `PARKED_VMIDS` names deliberately stopped guests. Restore discards their old `parked` and `shed` records without
   starting them; an empty or absent list preserves the ordinary outage recovery behavior.
 - The budget assumes `battery.runtime.low` 600 s. Measure your runtime under your load and move the threshold, not

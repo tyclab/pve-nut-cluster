@@ -36,6 +36,7 @@
 # Add pre-script FINALDELAY5 + primary HOSTSYNC15, HOST_TEARDOWN_RESERVE120 (includes
 # an observed96s,90s of it an NFS unmount), UPS_OUTPUT_RESERVE120 on the primary,
 # and BUDGET_MARGIN120 =>932s primary. The default600s runtime-low is below this plan; size it to measured reserve.
+# An ACPI_TIMEOUT above VM_TIMEOUT90 raises graceful/discovery, and every total, by the difference: 120 =>962s primary.
 # These host/UPS values are planning reserves, not enforced hardware bounds. An
 # ageing battery can collapse before any runtime estimate; measure them under load.
 # Blocked kernel I/O cannot be made safe by a shell timeout. Do not globally use
@@ -80,6 +81,7 @@ NUT_ROLE=client
 EDGE_VMIDS=""
 SHED_VMIDS=""
 ACPI_VMIDS=""
+ACPI_TIMEOUT=""
 SHED_HALT_NODE=0
 NAS_HOST=""
 NAS_PORTS=""
@@ -114,6 +116,9 @@ BUDGET_FINALDELAY=5
 BUDGET_HOSTSYNC=15
 QUERY_TIMEOUT=5
 FORCE_TIMEOUT=10
+# An ACPI_VMIDS guest's stop timeout, VM_TIMEOUT unless set. Step 2 waits for the longer one.
+ACPI_TIMEOUT=${ACPI_TIMEOUT:-$VM_TIMEOUT}
+[[ -n "${ACPI_VMIDS// /}" ]] && ((ACPI_TIMEOUT > STOP_BOUND)) && STOP_BOUND=$ACPI_TIMEOUT
 # Include discovery, polling quantisation and every configured edge, even when HA
 # has temporarily placed both on this node. Host/UPS reserves are assumptions to
 # measure in an attended acceptance test; they are not firmware guarantees.
@@ -381,13 +386,15 @@ wait_jobs() { # bound-seconds label
 # pair, give the preferred member the lower one) is the very last guest to go.
 EDGE_RUNNING=""
 graceful_wave() {
-  local id vmids ctids
+  local id vmids ctids limit
   EDGE_RUNNING=""
   if vmids=$(running_vms); then
     for id in $vmids; do
       if is_edge "$id"; then ((SHED)) || EDGE_RUNNING="$id $EDGE_RUNNING"; continue; fi
       in_scope vm "$id" || continue
-      if ((DRY)); then stop_vm "$id" "$VM_TIMEOUT"; else stop_vm "$id" "$VM_TIMEOUT" & JOBS+=($!); fi
+      limit=$VM_TIMEOUT
+      is_acpi "$id" && limit=$ACPI_TIMEOUT
+      if ((DRY)); then stop_vm "$id" "$limit"; else stop_vm "$id" "$limit" & JOBS+=($!); fi
     done
   else
     ENUM_FAILED=1

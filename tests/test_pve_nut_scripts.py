@@ -96,7 +96,8 @@ POWERDOWN = "pvesh create /nodes/localhost/qemu/{}/monitor --command system_powe
 
 
 class Fixture:
-    def __init__(self, role="client", shed="201 204 209", halt_node=0, nas_ports=(), peers="", wait=180, wol="", acpi=""):
+    def __init__(self, role="client", shed="201 204 209", halt_node=0, nas_ports=(), peers="", wait=180, wol="", acpi="",
+                 acpi_timeout=None):
         self.root = Path(tempfile.mkdtemp())
         self.fake = self.root / "fake"
         self.bin = self.root / "bin"
@@ -114,6 +115,8 @@ class Fixture:
         self.conf = self.root / "pve-nut.conf"
         lines = [f"NUT_ROLE={role}", "UPS_SYS=ups@127.0.0.1", 'EDGE_VMIDS="101 102"', f'SHED_VMIDS="{shed}"', f"SHED_HALT_NODE={halt_node}",
                  f'ACPI_VMIDS="{acpi}"']
+        if acpi_timeout is not None:
+            lines.append(f"ACPI_TIMEOUT={acpi_timeout}")
         if role == "server":
             lines += ["NAS_HOST=127.0.0.1", f'NAS_PORTS="{" ".join(str(p) for p in nas_ports)}"', f'PEER_HOSTS="{peers}"',
                       f"KILLPOWER_WAIT={wait}", "WOL_IFACE=vmbr0.2", f'WOL_TARGETS="{wol}"']
@@ -324,6 +327,35 @@ class FinalWaveTest(unittest.TestCase):
         self.assertNotIn("qm shutdown 223", out)
         self.assertNotIn(POWERDOWN.format(223), fx.calls())
         self.assertEqual(fx.status("vm", 223), "running")
+
+    # With quorum lost, the last Talos node took 100 s to its clean exit (2026-12-11), past the 90 s VM timeout.
+    def test_acpi_timeout_is_the_acpi_vms_wait_and_every_other_guest_keeps_its_own(self):
+        self.fx = fx = Fixture(role="client", acpi="223", acpi_timeout=120)
+        fx.guest("vm", 201)
+        fx.guest("vm", 223)
+        fx.guest("ct", 204)
+        fx.run(SHUTDOWN)
+        calls = fx.calls()
+        waits = [int(m[1]) for c in calls if (m := re.fullmatch(r"qm wait 223 --timeout (\d+)", c))]
+        self.assertEqual(len(waits), 1, calls)
+        self.assertTrue(115 <= waits[0] <= 120, waits)
+        self.assertIn("qm shutdown 201 --forceStop 1 --timeout 90", calls)
+        self.assertIn("pct shutdown 204 --forceStop 1 --timeout 60", calls)
+        self.assertEqual(fx.status("vm", 223), "stopped")
+        # Step 2 waits the 120 s out: 30 s more than the 370 s of a secondary.
+        self.assertIn("script bound 400 s", fx.log.read_text())
+
+    def test_dry_run_budgets_a_longer_acpi_timeout_only_while_acpi_vms_are_listed(self):
+        self.fx = fx = Fixture(role="server", nas_ports=(1,), peers=PEER, acpi="223", acpi_timeout=120)
+        fx.guest("vm", 223)
+        out = fx.run(SHUTDOWN, "--dry-run").stdout
+        self.assertIn(f"    {POWERDOWN.format(223)}, then qm wait 223 --timeout 120", out)
+        self.assertIn("step 2  graceful stop, all at once (bound 120 s)", out)
+        self.assertIn("planned reserve: pre-script 20s + script 582s + host teardown 120s + UPS output 120s + margin 120s = 962s; runtime-low 600s", out)
+        fx.conf.write_text(fx.conf.read_text().replace('ACPI_VMIDS="223"', 'ACPI_VMIDS=""'))
+        out = fx.run(SHUTDOWN, "--dry-run").stdout
+        self.assertIn("step 2  graceful stop, all at once (bound 90 s)", out)
+        self.assertIn("margin 120s = 932s;", out)
 
     def test_dry_run_changes_nothing(self):
         self.fx = fx = Fixture(role="server", nas_ports=(1,), peers=PEER)
@@ -686,8 +718,8 @@ class ExamplesTest(unittest.TestCase):
     """The shipped examples wire together: every key the scripts read is set, and upssched sees each event it acts on."""
 
     def test_example_conf_sources_every_key(self):
-        keys = ["NUT_ROLE", "UPS_SYS", "EDGE_VMIDS", "SHED_VMIDS", "ACPI_VMIDS", "SHED_HALT_NODE", "NAS_HOST",
-                "NAS_PORTS", "PEER_HOSTS", "KILLPOWER_WAIT", "WOL_IFACE", "WOL_TARGETS"]
+        keys = ["NUT_ROLE", "UPS_SYS", "EDGE_VMIDS", "SHED_VMIDS", "ACPI_VMIDS", "ACPI_TIMEOUT", "SHED_HALT_NODE",
+                "NAS_HOST", "NAS_PORTS", "PEER_HOSTS", "KILLPOWER_WAIT", "WOL_IFACE", "WOL_TARGETS"]
         shell = 'source "$1"; shift; for key in "$@"; do [[ -v $key ]] || echo "$key"; done'
         result = subprocess.run(["bash", "-c", shell, "nut-test", str(EXAMPLES / "pve-nut.conf"), *keys],
                                 capture_output=True, text=True, check=True)
