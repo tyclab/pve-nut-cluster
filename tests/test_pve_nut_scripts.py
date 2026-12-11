@@ -29,6 +29,7 @@ case "$1" in
   shutdown|stop) echo stopped > "$FAKE/vm/$2" ;;
   start) echo running > "$FAKE/vm/$2" ;;
   status) echo "status: $(cat "$FAKE/vm/$2")" ;;
+  wait) [ -e "$FAKE/acpi-$2" ] || exit 255; echo stopped > "$FAKE/vm/$2" ;;
 esac
 """,
     "pct": r"""#!/usr/bin/env bash
@@ -51,8 +52,18 @@ case "$1" in
        if [[ "$4" == started && ! -e "$FAKE/no-start-$2" ]]; then echo running > "$FAKE/${2/:/\/}"; fi ;;
 esac
 """,
+    # A monitor command as PVE 9.3 answers it: an error is the printed result and the exit stays 0. A pressed power
+    # button powers the guest off at its `qm wait`, unless $FAKE/acpi-ignored-<vmid> exists.
     "pvesh": r"""#!/usr/bin/env bash
 echo "pvesh $*" >> "$FAKE/calls"
+if [[ "$1" == create && "$2" == /nodes/localhost/qemu/*/monitor ]]; then
+  [[ "$3 $4" == "--command system_powerdown" ]] || exit 2
+  vmid=${2%/monitor}; vmid=${vmid##*/}
+  if [ -e "$FAKE/powerdown-fail" ]; then echo "ERROR: VM $vmid qmp command 'human-monitor-command' failed"; exit 0; fi
+  [ -e "$FAKE/acpi-ignored-$vmid" ] || touch "$FAKE/acpi-$vmid"
+  echo
+  exit 0
+fi
 python3 - "$FAKE/ha" <<'EOF'
 import json, os, sys
 d = sys.argv[1]
@@ -81,10 +92,11 @@ esac
 }
 
 PEER = "192.0.2.13"
+POWERDOWN = "pvesh create /nodes/localhost/qemu/{}/monitor --command system_powerdown"
 
 
 class Fixture:
-    def __init__(self, role="client", shed="201 204 209", halt_node=0, nas_ports=(), peers="", wait=180, wol=""):
+    def __init__(self, role="client", shed="201 204 209", halt_node=0, nas_ports=(), peers="", wait=180, wol="", acpi=""):
         self.root = Path(tempfile.mkdtemp())
         self.fake = self.root / "fake"
         self.bin = self.root / "bin"
@@ -100,7 +112,8 @@ class Fixture:
         self.req.mkdir()
         self.log = self.root / "log"
         self.conf = self.root / "pve-nut.conf"
-        lines = [f"NUT_ROLE={role}", "UPS_SYS=ups@127.0.0.1", 'EDGE_VMIDS="101 102"', f'SHED_VMIDS="{shed}"', f"SHED_HALT_NODE={halt_node}"]
+        lines = [f"NUT_ROLE={role}", "UPS_SYS=ups@127.0.0.1", 'EDGE_VMIDS="101 102"', f'SHED_VMIDS="{shed}"', f"SHED_HALT_NODE={halt_node}",
+                 f'ACPI_VMIDS="{acpi}"']
         if role == "server":
             lines += ["NAS_HOST=127.0.0.1", f'NAS_PORTS="{" ".join(str(p) for p in nas_ports)}"', f'PEER_HOSTS="{peers}"',
                       f"KILLPOWER_WAIT={wait}", "WOL_IFACE=vmbr0.2", f'WOL_TARGETS="{wol}"']
@@ -253,6 +266,65 @@ class FinalWaveTest(unittest.TestCase):
         self.assertIn("systemctl stop pve-ha-lrm pve-ha-crm", fx.calls())
         self.assertEqual((fx.state / "parked").read_text().split(), ["ct:211"])
 
+    # A Talos node shut down through its guest agent cordons and drains first, with a 60 s eviction grace per pod and
+    # up to 5 min of drain: the wave's 90 s ends that in the force stop. Its ACPI power button skips the drain.
+    def test_acpi_vms_get_the_power_button_and_a_wait_every_other_vm_the_agent_shutdown(self):
+        self.fx = fx = Fixture(role="client", acpi="221 223")
+        fx.guest("vm", 102)
+        fx.guest("vm", 201)
+        fx.guest("vm", 223)
+        fx.guest("ct", 204)
+        fx.run(SHUTDOWN)
+        self.assertTrue(fx.halted())
+        calls = fx.calls()
+        waits = [(i, int(m[1])) for i, c in enumerate(calls) if (m := re.fullmatch(r"qm wait 223 --timeout (\d+)", c))]
+        self.assertEqual(len(waits), 1, calls)
+        self.assertGreater(waits[0][0], calls.index(POWERDOWN.format(223)))
+        # The rest of the VM timeout after the button press.
+        self.assertTrue(85 <= waits[0][1] <= 90, waits)
+        self.assertFalse([c for c in calls if c.startswith(("qm shutdown 223", "qm stop 223"))])
+        self.assertIn("qm shutdown 201 --forceStop 1 --timeout 90", calls)
+        self.assertIn("qm shutdown 102 --forceStop 1 --timeout 45", calls)
+        self.assertNotIn(POWERDOWN.format(201), calls)
+        for kind, vmid in (("vm", 102), ("vm", 201), ("vm", 223), ("ct", 204)):
+            self.assertEqual(fx.status(kind, vmid), "stopped")
+        self.assertIn("VM 223 stopped", fx.log.read_text())
+
+    def test_an_acpi_vm_that_ignores_its_button_is_force_stopped_after_the_wait(self):
+        self.fx = fx = Fixture(role="client", acpi="223")
+        fx.guest("vm", 223)
+        (fx.fake / "acpi-ignored-223").write_text("")
+        fx.run(SHUTDOWN)
+        calls = fx.calls()
+        wait = next(i for i, c in enumerate(calls) if c.startswith("qm wait 223 --timeout "))
+        self.assertLess(calls.index(POWERDOWN.format(223)), wait)
+        self.assertGreater(calls.index("qm stop 223 --overrule-shutdown 1"), wait)
+        self.assertEqual(fx.status("vm", 223), "stopped")
+        self.assertIn("WARN: VM 223 still runs after its ACPI power button, force-stopping", fx.log.read_text())
+
+    def test_an_acpi_vm_whose_button_the_monitor_refuses_is_force_stopped_at_once(self):
+        self.fx = fx = Fixture(role="client", acpi="223")
+        fx.guest("vm", 223)
+        (fx.fake / "powerdown-fail").write_text("")
+        fx.run(SHUTDOWN)
+        calls = fx.calls()
+        self.assertIn(POWERDOWN.format(223), calls)
+        self.assertFalse([c for c in calls if c.startswith("qm wait 223")])
+        self.assertIn("qm stop 223 --overrule-shutdown 1", calls)
+        self.assertEqual(fx.status("vm", 223), "stopped")
+        self.assertIn("ERROR: VM 223 qmp command 'human-monitor-command' failed", fx.log.read_text())
+
+    def test_dry_run_names_the_acpi_plan_and_presses_nothing(self):
+        self.fx = fx = Fixture(role="client", acpi="223")
+        fx.guest("vm", 201)
+        fx.guest("vm", 223)
+        out = fx.run(SHUTDOWN, "--dry-run").stdout
+        self.assertIn(f"    {POWERDOWN.format(223)}, then qm wait 223 --timeout 90", out)
+        self.assertIn("    qm shutdown 201 --forceStop 1 --timeout 90", out)
+        self.assertNotIn("qm shutdown 223", out)
+        self.assertNotIn(POWERDOWN.format(223), fx.calls())
+        self.assertEqual(fx.status("vm", 223), "running")
+
     def test_dry_run_changes_nothing(self):
         self.fx = fx = Fixture(role="server", nas_ports=(1,), peers=PEER)
         fx.guest("vm", 201, ha="started")
@@ -338,6 +410,21 @@ class ShedTest(unittest.TestCase):
         self.assertEqual(fx.ha("vm:202"), "started")
         self.assertEqual(sorted((fx.state / "shed").read_text().splitlines()), ["ct:204 plain", "vm:201 ha"])
         self.assertFalse((fx.state / "parked").exists())
+
+    def test_shed_takes_a_listed_acpi_vm_by_its_power_button(self):
+        self.fx = fx = Fixture(role="client", shed="201 223", acpi="221 222 223")
+        for vmid in (201, 222, 223):
+            fx.guest("vm", vmid)
+        fx.run(SHUTDOWN, "--shed")
+        calls = fx.calls()
+        self.assertIn(POWERDOWN.format(223), calls)
+        self.assertTrue([c for c in calls if c.startswith("qm wait 223 --timeout ")])
+        self.assertIn("qm shutdown 201 --forceStop 1 --timeout 90", calls)
+        self.assertEqual((fx.status("vm", 201), fx.status("vm", 223)), ("stopped", "stopped"))
+        # In ACPI_VMIDS but not shed: untouched.
+        self.assertEqual(fx.status("vm", 222), "running")
+        self.assertNotIn(POWERDOWN.format(222), calls)
+        self.assertEqual(sorted((fx.state / "shed").read_text().splitlines()), ["vm:201 plain", "vm:223 plain"])
 
     def test_shed_halt_node_continues_into_the_final_wave(self):
         self.fx = fx = Fixture(role="client", shed="209", halt_node=1)
@@ -599,8 +686,8 @@ class ExamplesTest(unittest.TestCase):
     """The shipped examples wire together: every key the scripts read is set, and upssched sees each event it acts on."""
 
     def test_example_conf_sources_every_key(self):
-        keys = ["NUT_ROLE", "UPS_SYS", "EDGE_VMIDS", "SHED_VMIDS", "SHED_HALT_NODE", "NAS_HOST", "NAS_PORTS",
-                "PEER_HOSTS", "KILLPOWER_WAIT", "WOL_IFACE", "WOL_TARGETS"]
+        keys = ["NUT_ROLE", "UPS_SYS", "EDGE_VMIDS", "SHED_VMIDS", "ACPI_VMIDS", "SHED_HALT_NODE", "NAS_HOST",
+                "NAS_PORTS", "PEER_HOSTS", "KILLPOWER_WAIT", "WOL_IFACE", "WOL_TARGETS"]
         shell = 'source "$1"; shift; for key in "$@"; do [[ -v $key ]] || echo "$key"; done'
         result = subprocess.run(["bash", "-c", shell, "nut-test", str(EXAMPLES / "pve-nut.conf"), *keys],
                                 capture_output=True, text=True, check=True)
