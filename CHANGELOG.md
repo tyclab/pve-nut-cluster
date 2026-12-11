@@ -4,6 +4,24 @@ All notable changes to this project are documented in this file. The format is b
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-11
+
+### Added
+
+- Optional `ACPI_TIMEOUT` in `pve-nut.conf`: the stop timeout of the `ACPI_VMIDS` guests in step 2 and tier 1 (the
+  ACPI power button, `qm wait` for the rest of it, then the force stop). While `ACPI_VMIDS` lists a VM, step 2's bound
+  is the longer of `ACPI_TIMEOUT` and `VM_TIMEOUT`, and the script bound and planned reserve grow by the difference.
+  Unset or empty keeps `VM_TIMEOUT`, so an existing configuration changes nothing.
+
+## [1.2.0] - 2026-12-11
+
+### Added
+
+- Optional `ACPI_VMIDS` in `pve-nut.conf`: the listed QEMU guests, such as Talos Linux nodes whose guest-agent
+  shutdown starts a Kubernetes drain longer than Proxmox's stop timeout, are powered off through the QEMU monitor's
+  `system_powerdown` (the ACPI power button) and `qm wait`; the other guests follow the standard path. Empty or
+  omitted, the shutdown is unchanged.
+
 ## [1.1.2] - 2026-11-28
 
 ### Fixed
@@ -45,3 +63,7 @@ All notable changes to this project are documented in this file. The format is b
 [1.1.1]: https://github.com/tyclab/pve-nut-cluster/releases/tag/v1.1.1
 
 [1.1.2]: https://github.com/tyclab/pve-nut-cluster/releases/tag/v1.1.2
+
+[1.2.0]: https://github.com/tyclab/pve-nut-cluster/releases/tag/v1.2.0
+
+[1.3.0]: https://github.com/tyclab/pve-nut-cluster/releases/tag/v1.3.0
